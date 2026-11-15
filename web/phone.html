@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0806">
+  <title>Jezero · Enlace GPS</title>
+  <style>
+    :root { --bg: #0b0806; --panel: #17100b; --line: rgba(255, 190, 150, .18); --text: #f1e6dc; --muted: #b39c8b;
+      --accent: #ff7a3d; --ok: #4ade80; --warn: #facc15; --bad: #f87171; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+      font: 16px/1.45 system-ui, "Segoe UI", sans-serif; }
+    main { max-width: 460px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) 16px 32px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: .12em; text-transform: uppercase; }
+    .sub { margin: 2px 0 18px; color: var(--muted); font-size: 14px; }
+    .card { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin-bottom: 14px; }
+    .card.warn { border-color: var(--warn); color: var(--warn); }
+    .card.bad { border-color: var(--bad); color: var(--bad); }
+    [hidden] { display: none !important; }
+    button { width: 100%; font: inherit; font-weight: 600; color: #1a0d05; background: var(--accent); border: 0;
+      border-radius: 12px; padding: 16px; cursor: pointer; }
+    button.stop { color: var(--text); background: rgba(255, 255, 255, .1); border: 1px solid var(--line); }
+    .status { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 18px 0 10px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 0 4px rgba(74, 222, 128, .2); }
+    .dot.warn { background: var(--warn); }
+    .dot.bad { background: var(--bad); }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    .hint { color: var(--muted); font-size: 14px; }
+    .settings label { display: block; color: var(--muted); font-size: 14px; margin-bottom: 12px; }
+    .settings select { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--text);
+      background: #22170f; border: 1px solid var(--line); border-radius: 8px; padding: 9px; }
+    .settings .check { display: flex; align-items: center; gap: 10px; color: var(--text); }
+    .settings .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+    .settings button { padding: 11px; }
+    .settings .hint { margin-bottom: 0; }
+    /* Mapa con las rutas */
+    #mapCard { padding: 8px; }
+    #map { display: block; width: 100%; aspect-ratio: 1; border-radius: 10px; background: #1b130e; }
+    .maprow { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .maprow button { width: 46px; flex: none; padding: 8px 0; font-size: 20px; color: var(--text);
+      background: rgba(255, 255, 255, .1); border: 1px solid var(--line); }
+    .maprow span { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
+    #mapInstr { margin: 8px 4px 2px; color: var(--text); font-weight: 600; }
+    .legendrow { display: flex; gap: 14px; justify-content: center; margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .legendrow i { display: inline-block; width: 22px; height: 0; vertical-align: middle; margin-right: 5px; }
+    .legendrow .y { border-top: 5px solid #ffd60a; }
+    .legendrow .r { border-top: 4px dashed #ff2d2d; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Cráter Jezero</h1>
+    <p class="sub">Enlace de posición · sesión <b id="sid">—</b></p>
+
+    <div id="warn" class="card warn" hidden></div>
+
+    <button id="go">📡 Empezar a enviar posición</button>
+
+    <div class="status"><span id="dot" class="dot"></span><span id="state">Listo para empezar</span></div>
+    <div class="card" id="mapCard">
+      <canvas id="map"></canvas>
+      <div class="maprow"><button id="zOut" aria-label="Alejar">−</button><span id="mapInfo">Esperando el mapa de control…</span><button id="zIn" aria-label="Acercar">+</button></div>
+      <p id="mapInstr"></p>
+      <div class="legendrow"><span><i class="y"></i>Ruta recomendada</span><span><i class="r"></i>Tu camino</span></div>
+    </div>
+
+    <div class="card">
+      <dl>
+        <dt>Pasos detectados</dt><dd id="steps">0</dd>
+        <dt>Último paso</dt><dd id="lastDir">—</dd>
+        <dt>Intensidad del paso</dt><dd id="peak">—</dd>
+        <dt>Sensor de movimiento</dt><dd id="rate">—</dd>
+        <dt>Rumbo (brújula)</dt><dd id="head">—</dd>
+        <dt>Precisión GPS</dt><dd id="acc">—</dd>
+        <dt>Posiciones enviadas</dt><dd id="sent">0</dd>
+        <dt>Última posición</dt><dd id="pos">—</dd>
+        <dt>App de control</dt><dd id="app">—</dd>
+      </dl>
+    </div>
+    <div class="card settings">
+      <label>Sensibilidad de los pasos
+        <select id="sens">
+          <option value="0.45">Muy alta (pasos muy suaves)</option>
+          <option value="0.65" selected>Alta</option>
+          <option value="0.9">Media</option>
+          <option value="1.3">Baja (si cuenta pasos de más)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="back" checked> Detectar la dirección del paso (atrás y de lado)</label>
+      <button id="recal" class="stop">↻ Recalibrar dirección</button>
+      <p class="hint" id="calHint">Al empezar, da 3 pasos hacia delante: así ajusta el sensor y después distingue los pasos hacia atrás y de lado.</p>
+    </div>
+    <p class="hint">Mantén esta página abierta y la pantalla encendida. Lleva el móvil en la mano, delante de ti y apuntando hacia donde miras: la brújula marca tu frente. Un paso hacia delante mueve al astronauta en esa dirección; un paso hacia atrás o de lado lo mueve hacia atrás o de lado respecto a ese frente, sin girarlo.</p>
+  </main>
+
+  <script>
+    // Si el módulo del podómetro no carga (p. ej. servidor antiguo sin reiniciar), se avisa en lugar de no hacer nada.
+    setTimeout(function () {
+      if (window.__phoneReady) return;
+      var w = document.getElementById('warn');
+      w.textContent = 'La página no ha podido cargar el podómetro. Reinicia el servidor (python tools/serve.py) y vuelve a escanear el código.';
+      w.className = 'card bad';
+      w.hidden = false;
+    }, 4000);
+  </script>
+  <script type="module">
+    import { StepDetector } from './js/steps.js';
+    const $ = (id) => document.getElementById(id);
+    const sid = (new URLSearchParams(location.search).get('s') || '').toLowerCase();
+    const endpoint = `/api/phone?s=${encodeURIComponent(sid)}`;
+    const SEND_EVERY = 300;          // ms mínimos entre posiciones GPS enviadas
+    let watch = null, ping = null, wake = null, sent = 0, lastSend = 0, queued = null, queueTimer = null;
+    let heading = null, sentHeading = null, lastHeadSend = 0, steps = 0, sensors = false;
+    let running = false, rateTimer = null;
+
+    // ---------- Podómetro (js/steps.js): pasos y si son hacia delante o hacia atrás ----------
+    const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+                    set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } } };
+    if (store.get('jezero.sens')) $('sens').value = store.get('jezero.sens');
+    if (store.get('jezero.back') === '0') $('back').checked = false;
+
+    function showCalibration(left) {
+      $('calHint').textContent = !$('back').checked
+        ? 'Todos los pasos cuentan hacia delante.'
+        : left > 0
+          ? `Calibrando: da ${left} paso${left > 1 ? 's' : ''} más hacia delante.`
+          : 'Calibrado. Si confunde adelante y atrás, pulsa Recalibrar y da 3 pasos hacia delante.';
+    }
+
+    // iOS entrega la aceleración con el signo contrario al de Android y al del estándar.
+    const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    // rel: dirección del paso respecto al frente (el rumbo de la brújula), en grados hacia la derecha.
+    const DIRS = { 0: '↑ adelante', 180: '↓ atrás', 90: '→ derecha', '-90': '← izquierda' };
+    const detector = new StepDetector({
+      threshold: +$('sens').value,
+      inverted: IOS,
+      onStep({ rel, calibrating }) {
+        steps++;
+        $('steps').textContent = steps;
+        $('lastDir').textContent = DIRS[rel];
+        $('peak').textContent = detector.peak.toFixed(2);
+        showCalibration(calibrating);
+        // Se envía al instante. `dir` es para un servidor antiguo sin reiniciar, que no deja pasar `rel`.
+        post({ type: 'step', heading: heading ?? undefined, rel, dir: rel === 180 ? -1 : 1 });
+      },
+    });
+    detector.detectDirection = $('back').checked;
+    showCalibration(detector.calLeft);
+
+    function onMotion(e) {
+      detector.push(performance.now(), e.accelerationIncludingGravity, e.acceleration);
+    }
+    $('sens').onchange = () => { detector.threshold = +$('sens').value; store.set('jezero.sens', $('sens').value); };
+    $('back').onchange = () => {
+      detector.detectDirection = $('back').checked;
+      store.set('jezero.back', $('back').checked ? '1' : '0');
+      showCalibration(detector.calLeft);
+    };
+    $('recal').onclick = () => { detector.resetDirection(); showCalibration(detector.calLeft); };
+
+    // ---------- Brújula: rumbo hacia el que apunta la parte de arriba del móvil ----------
+    function onOrientation(e) {
+      let h = null;
+      if (typeof e.webkitCompassHeading === 'number') { h = e.webkitCompassHeading; detector.inverted = true; }   // iOS
+      else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null) h = (360 - e.alpha) % 360;
+      if (h == null) return;
+      h = (h + (screen.orientation?.angle || 0) + 360) % 360;
+      heading = h;
+      $('head').textContent = `${h.toFixed(0)}°`;
+      const now = performance.now();
+      const diff = sentHeading == null ? 999 : Math.abs(((h - sentHeading + 540) % 360) - 180);
+      if (diff >= 4 && now - lastHeadSend > 200) {                 // solo si gira, máx. 5 veces/s
+        lastHeadSend = now; sentHeading = h;
+        post({ type: 'head', heading: h });
+      }
+    }
+
+    function listen() {
+      addEventListener('devicemotion', onMotion);
+      if ('ondeviceorientationabsolute' in window) addEventListener('deviceorientationabsolute', onOrientation);
+      else addEventListener('deviceorientation', onOrientation);
+    }
+    async function enableSensors() {
+      // Los sensores se escuchan siempre, sin depender de lo que conteste la petición de permiso:
+      // si hay permiso o no se ve en si llegan lecturas (fila «Sensor de movimiento»).
+      listen();
+      sensors = true;
+      let seen = detector.samples, silent = 0;
+      clearInterval(rateTimer);
+      rateTimer = setInterval(() => {
+        const hz = detector.samples - seen;
+        seen = detector.samples;
+        silent = hz > 0 ? 0 : silent + 1;
+        $('rate').textContent = hz > 0 ? `${hz} lecturas/s` : 'sin datos';
+        if (silent === 3) warn('El móvil no está dando datos de movimiento, así que no se pueden contar pasos. Revisa el permiso de «sensores de movimiento» de este sitio en los ajustes del navegador y vuelve a pulsar Empezar.');
+      }, 1000);
+      // iOS y los Chrome recientes piden permiso, y hay que pedirlo dentro del toque en el botón:
+      // las dos peticiones salen a la vez, sin esperar, para que ambas cuenten como parte del toque.
+      const asks = [window.DeviceMotionEvent, window.DeviceOrientationEvent]
+        .filter((Ev) => Ev && typeof Ev.requestPermission === 'function')
+        .map((Ev) => { try { return Ev.requestPermission().catch(() => 'denied'); } catch { return 'denied'; } });
+      await Promise.all(asks);
+      if (running) listen();           // por si el navegador solo avisa a quien se suscribe tras dar permiso
+    }
+    function disableSensors() {
+      clearInterval(rateTimer);
+      $('rate').textContent = '—';
+      removeEventListener('devicemotion', onMotion);
+      removeEventListener('deviceorientationabsolute', onOrientation);
+      removeEventListener('deviceorientation', onOrientation);
+      sensors = false;
+    }
+
+    $('sid').textContent = sid || '—';
+
+    function setState(text, cls = '') {
+      $('state').textContent = text;
+      $('dot').className = `dot ${cls}`;
+    }
+    function warn(text, cls = 'warn') {
+      $('warn').textContent = text;
+      $('warn').className = `card ${cls}`;
+      $('warn').hidden = !text;
+    }
+
+    async function post(msg) {
+      try {
+        const r = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(msg), keepalive: true,
+        });
+        if (!r.ok) throw new Error(r.status);
+        const j = await r.json();
+        $('app').textContent = j.listeners > 0 ? 'Conectada' : 'No está escuchando';
+        return true;
+      } catch {
+        $('app').textContent = 'Sin conexión';
+        if (running) setState('Sin conexión con el ordenador', 'bad');
+        return false;
+      }
+    }
+
+    function sendFix(msg) {
+      const now = Date.now();
+      if (now - lastSend >= SEND_EVERY) {
+        lastSend = now;
+        post(msg).then((ok) => { if (ok) { sent++; $('sent').textContent = sent; } });
+      } else {
+        queued = msg;               // solo se envía la más reciente
+        clearTimeout(queueTimer);
+        queueTimer = setTimeout(() => { if (queued) { const m = queued; queued = null; sendFix(m); } }, SEND_EVERY - (now - lastSend));
+      }
+    }
+
+    function onFix(p) {
+      const c = p.coords;
+      const acc = Math.round(c.accuracy);
+      $('acc').textContent = `±${acc} m`;
+      $('pos').textContent = `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}`;
+      if (!sensors) setState(acc <= 25 ? 'Enviando posición' : 'Enviando · GPS impreciso', acc <= 25 ? 'ok' : 'warn');
+      sendFix({
+        type: 'pos', lat: c.latitude, lon: c.longitude, acc: c.accuracy,
+        heading: c.heading ?? undefined, speed: c.speed ?? undefined, t: p.timestamp,
+      });
+    }
+
+    function onError(e) {
+      if (e.code === 1) {
+        // Sin permiso de ubicación los pasos y la brújula siguen funcionando: solo se pierde el modo GPS.
+        if (watch !== null) navigator.geolocation.clearWatch(watch);
+        watch = null;
+        $('acc').textContent = 'sin permiso';
+        warn('Sin permiso de ubicación: el astronauta se moverá con los pasos, pero el modo GPS no funcionará.');
+      } else if (!sensors) {
+        setState(e.code === 3 ? 'Esperando señal GPS…' : 'Posición no disponible, reintentando…', 'warn');
+      }
+    }
+
+    async function keepAwake() {
+      try { if ('wakeLock' in navigator && !wake) wake = await navigator.wakeLock.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } catch { /* no disponible */ }
+    }
+
+    function start() {
+      if (!sid) { warn('Falta la sesión en el enlace. Vuelve a escanear el código QR de la app.', 'bad'); return; }
+      if (!window.isSecureContext) {
+        warn('El navegador solo permite usar los sensores y el GPS en páginas HTTPS. Abre el enlace https:// del código QR.', 'bad');
+        return;
+      }
+      warn('');
+      running = true;
+      // Primero los sensores: el permiso de iOS exige el gesto del usuario.
+      enableSensors();
+      if ('geolocation' in navigator) {
+        watch = navigator.geolocation.watchPosition(onFix, onError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+      }
+      post({ type: 'hello' });
+      ping = setInterval(() => post({ type: 'ping' }), 4000);
+      keepAwake();
+      setState('Enviando pasos y rumbo', 'ok');
+      $('go').textContent = '■ Detener';
+      $('go').className = 'stop';
+    }
+
+    function stop(notify = true) {
+      running = false;
+      if (watch !== null) navigator.geolocation.clearWatch(watch);
+      watch = null;
+      disableSensors();
+      clearInterval(ping); clearTimeout(queueTimer); queued = null;
+      if (notify) post({ type: 'bye' });
+      wake?.release().catch(() => {});
+      wake = null;
+      setState('Detenido');
+      $('go').textContent = '📡 Empezar a enviar posición';
+      $('go').className = '';
+    }
+
+    $('go').onclick = () => (running ? stop() : start());
+
+    document.addEventListener('visibilitychange', () => {
+      if (!running) return;
+      if (document.visibilityState === 'visible') { keepAwake(); post({ type: 'hello' }); if (sensors) setState('Enviando pasos y rumbo', 'ok'); }
+      else setState('Página en segundo plano: los sensores pueden pausarse', 'warn');
+    });
+    addEventListener('pagehide', () => {
+      if (running) navigator.sendBeacon?.(endpoint, new Blob([JSON.stringify({ type: 'bye' })], { type: 'application/json' }));
+    });
+
+    // ---------- Mapa con las rutas, en vivo ----------
+    // La app de control deja en el servidor la imagen del mapa y, cada vez que cambian, las rutas y
+    // la posición (coordenadas de 0 a 1 sobre el mapa, 0,0 = esquina noroeste). Aquí se pide cada
+    // 0,7 s y se dibuja centrado en el astronauta, con el norte arriba.
+    const mapCv = $('map'), mg = mapCv.getContext('2d');
+    const SPANS = [1.5, 3, 6, 12, 25, 50, 100];        // km de ancho que se ven en pantalla
+    let mst = null, mapImg = null, mapImgV = 0, stateV = 0, spanI = 2, mapFails = 0;
+    const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(km < 10 ? 2 : 1)} km`);
+
+    function drawMap() {
+      const size = Math.round(mapCv.clientWidth * (devicePixelRatio || 1));
+      if (!size) return;
+      if (mapCv.width !== size) { mapCv.width = mapCv.height = size; }
+      mg.fillStyle = '#1b130e'; mg.fillRect(0, 0, size, size);
+      if (!mst) return;
+      const span = Math.min(SPANS[spanI], mst.widthKm);
+      const su = span / mst.widthKm, sv = span / mst.heightKm;      // fracción del mapa que cabe en pantalla
+      const [cu, cv] = mst.pos || [0.5, 0.5];
+      const X = (u) => ((u - cu) / su + 0.5) * size, Y = (v) => ((v - cv) / sv + 0.5) * size;
+      const k = size / 400;                                          // grosor relativo al tamaño de pantalla
+      if (mapImg) mg.drawImage(mapImg, X(0), Y(0), size / su, size / sv);
+      const line = (pts, color, w, dash) => {
+        if (!pts || pts.length < 2) return;
+        mg.beginPath();
+        pts.forEach(([u, v], j) => (j ? mg.lineTo(X(u), Y(v)) : mg.moveTo(X(u), Y(v))));
+        mg.setLineDash(dash || []); mg.lineJoin = mg.lineCap = 'round';
+        mg.strokeStyle = color; mg.lineWidth = w * k; mg.stroke();
+        mg.setLineDash([]);
+      };
+      line(mst.route, 'rgba(0, 0, 0, .55)', 9);                      // borde oscuro para que se lea sobre el terreno
+      line(mst.route, '#ffd60a', 6);
+      line(mst.walked, 'rgba(0, 0, 0, .55)', 5.5, [9 * k, 8 * k]);
+      line(mst.walked, '#ff2d2d', 3.5, [9 * k, 8 * k]);
+      const badge = (p, text, color) => {
+        if (!p) return;
+        mg.beginPath(); mg.arc(X(p[0]), Y(p[1]), 11 * k, 0, Math.PI * 2);
+        mg.fillStyle = color; mg.fill(); mg.lineWidth = 2 * k; mg.strokeStyle = '#0b0806'; mg.stroke();
+        mg.fillStyle = '#0b0806'; mg.font = `bold ${13 * k}px system-ui, sans-serif`;
+        mg.textAlign = 'center'; mg.textBaseline = 'middle'; mg.fillText(text, X(p[0]), Y(p[1]) + k);
+      };
+      badge(mst.P, 'P', '#f1e6dc');
+      badge(mst.B, 'B', '#60a5fa');
+      for (const f of mst.flags || []) {                             // banderas clavadas
+        const x = X(f[0]), y = Y(f[1]);
+        mg.strokeStyle = '#f1e6dc'; mg.lineWidth = 2 * k; mg.beginPath(); mg.moveTo(x, y); mg.lineTo(x, y - 16 * k); mg.stroke();
+        mg.fillStyle = '#ff7a3d'; mg.beginPath(); mg.moveTo(x, y - 16 * k); mg.lineTo(x + 11 * k, y - 12 * k); mg.lineTo(x, y - 8 * k); mg.closePath(); mg.fill();
+      }
+      if (mst.pos) {                                                 // el astronauta: flecha hacia donde mira
+        const x = X(mst.pos[0]), y = Y(mst.pos[1]);
+        mg.save(); mg.translate(x, y); mg.rotate(((mst.head ?? 0) * Math.PI) / 180);
+        mg.beginPath(); mg.moveTo(0, -15 * k); mg.lineTo(10 * k, 11 * k); mg.lineTo(0, 5 * k); mg.lineTo(-10 * k, 11 * k); mg.closePath();
+        mg.fillStyle = '#ffffff'; mg.fill(); mg.lineWidth = 3 * k; mg.strokeStyle = '#0b0806'; mg.stroke();
+        mg.restore();
+      }
+      // Norte y escala
+      mg.fillStyle = 'rgba(11, 8, 6, .7)'; mg.fillRect(0, size - 26 * k, size, 26 * k);
+      mg.fillStyle = '#f1e6dc'; mg.font = `${12 * k}px system-ui, sans-serif`; mg.textBaseline = 'middle';
+      mg.textAlign = 'left'; mg.fillText('N ↑', 8 * k, size - 13 * k);
+      const barKm = span / 4;
+      mg.fillRect(size - 8 * k - size / 4, size - 9 * k, size / 4, 3 * k);
+      mg.textAlign = 'right'; mg.fillText(fmtKm(barKm), size - 8 * k, size - 17 * k);
+      if (mst.sos) {
+        mg.lineWidth = 10 * k; mg.strokeStyle = '#ef4444'; mg.strokeRect(0, 0, size, size);
+        mg.fillStyle = '#b91c1c'; mg.fillRect(0, 0, size, 30 * k);
+        mg.fillStyle = '#fff'; mg.font = `bold ${15 * k}px system-ui, sans-serif`; mg.textAlign = 'center';
+        mg.fillText('🆘 EMERGENCIA ENVIADA', size / 2, 15 * k);
+      }
+      $('mapInfo').textContent = mst.remainKm != null
+        ? `Hasta B: ${fmtKm(mst.remainKm)}${mst.offKm > 0.15 ? ` · fuera de ruta ${fmtKm(mst.offKm)}` : ''}`
+        : 'Sin destino fijado';
+      $('mapInstr').textContent = mst.instr || '';
+    }
+
+    async function pollMap() {
+      try {
+        const r = await fetch(`/api/state?s=${encodeURIComponent(sid)}&v=${stateV}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        const j = await r.json();
+        mapFails = 0;
+        if (!j.same && j.v) {
+          stateV = j.v; mst = j;
+          if (j.mapV && j.mapV !== mapImgV) {
+            mapImgV = j.mapV;
+            const im = new Image();
+            im.onload = () => { mapImg = im; drawMap(); };
+            im.src = `/api/map?s=${encodeURIComponent(sid)}&v=${j.mapV}`;
+          }
+          drawMap();
+        } else if (!mst) {
+          $('mapInfo').textContent = 'Esperando el mapa: activa la demo en el ordenador.';
+        }
+      } catch {
+        if (++mapFails === 3 && !mst) $('mapInfo').textContent = 'Sin mapa: reinicia el servidor del ordenador (start.bat).';
+      }
+      setTimeout(pollMap, 700);
+    }
+    $('zIn').onclick = () => { spanI = Math.max(0, spanI - 1); drawMap(); };
+    $('zOut').onclick = () => { spanI = Math.min(SPANS.length - 1, spanI + 1); drawMap(); };
+    addEventListener('resize', drawMap);
+    if (sid) { drawMap(); pollMap(); }
+
+    if (!sid) warn('Falta la sesión en el enlace. Escanea el código QR que muestra la app en modo demo.', 'bad');
+    else if (!window.isSecureContext) warn('Esta página no es HTTPS: el navegador bloqueará el GPS. Usa el enlace https:// del código QR.');
+    window.__phoneReady = true;
+  </script>
+</body>
+</html>

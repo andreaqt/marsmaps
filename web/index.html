@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jezero Route Planner</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5/dist/mqtt.min.js"></script>
+  <script>
+    // Si jsdelivr no responde, se intenta el otro CDN antes de que arranque la app.
+    if (typeof window.mqtt === 'undefined') document.write('<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"><\/script>');
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <header id="title">
+    <h1>Cráter Jezero</h1>
+    <p id="subtitle">Planificador de rutas · área de 100 km · datos NASA / USGS</p>
+  </header>
+
+  <nav id="topbar">
+    <div class="seg" role="group" aria-label="Vista">
+      <button data-view="control" class="active">🛰 Control de misión</button>
+      <button data-view="astro">👨‍🚀 Astronauta</button>
+    </div>
+    <button id="btnDemo" title="Conectar un teléfono por código QR y mover al astronauta con su GPS">📱 Demo</button>
+    <button id="btnSos" title="Botón de emergencia: avisa a control de misión (igual que el botón físico del guante)">🆘 Emergencia</button>
+  </nav>
+
+  <aside id="left" class="panel">
+    <section>
+      <h2>Ruta</h2>
+      <div class="row">
+        <button id="btnA" class="pick active">Fijar A</button>
+        <button id="btnB" class="pick">Fijar B</button>
+        <button id="btnClear" class="ghost">Limpiar</button>
+      </div>
+      <p class="hint" id="pickHint">Haz clic en el mapa para fijar el punto A.</p>
+      <p class="hint">P = aterrizaje de Perseverance.</p>
+      <p class="hint">Flechas o WASD: mover al astronauta por libre, fuera de la ruta.</p>
+      <dl class="coords">
+        <dt class="a">A</dt><dd id="coordA">—</dd>
+        <dt class="b">B</dt><dd id="coordB">—</dd>
+      </dl>
+      <label>Prioridad: seguridad <output id="wSafetyOut">70%</output>
+        <input type="range" id="wSafety" min="0" max="100" value="70">
+      </label>
+      <label>Prioridad: temperatura <output id="wTempOut">40%</output>
+        <input type="range" id="wTemp" min="0" max="100" value="40">
+      </label>
+    </section>
+
+    <section>
+      <h2>Resultado</h2>
+      <div id="stats" class="stats"><p class="hint">Fija A y B para calcular la ruta.</p></div>
+    </section>
+
+    <section>
+      <h2>Mapa</h2>
+      <label>Imagen base
+        <select id="baseLayer">
+          <option value="ctx">Mosaico CTX (MRO)</option>
+          <option value="color">Relieve en color (HRSC+MOLA)</option>
+        </select>
+      </label>
+      <label>Capa de análisis
+        <select id="overlay">
+          <option value="none">Ninguna</option>
+          <option value="hazard" selected>Riesgo del terreno</option>
+          <option value="temp">Temperatura</option>
+          <option value="slope">Pendiente</option>
+          <option value="ti">Inercia térmica (TES)</option>
+          <option value="fine">Cobertura del DEM fino</option>
+        </select>
+      </label>
+      <div id="legend" class="legend"></div>
+      <label>Hora solar local <output id="hourOut">08:00</output>
+        <input type="range" id="hour" min="0" max="23.75" step="0.25" value="8">
+      </label>
+      <label>Estación <output id="lsOut">Ls 90° · verano</output>
+        <input type="range" id="ls" min="0" max="345" step="15" value="90">
+      </label>
+      <p class="hint" id="envInfo"></p>
+      <label>Exageración vertical <output id="exagOut">×3</output>
+        <input type="range" id="exag" min="1" max="12" value="3">
+      </label>
+    </section>
+  </aside>
+
+  <aside id="right" class="panel">
+    <section id="demoSec" hidden>
+      <h2>Demo · teléfono <span id="demoDot" class="dot"></span></h2>
+      <p id="demoStatus" class="demo-status"></p>
+      <div id="qrBox">
+        <p id="qrWarn" class="qr-warn" hidden></p>
+        <canvas id="qr" width="400" height="400" aria-label="Código QR para conectar el teléfono"></canvas>
+        <select id="qrIp" title="Red por la que se conecta el teléfono" hidden></select>
+        <a id="qrUrl" class="qr-url" target="_blank" rel="noopener"></a>
+        <p class="hint">Escanéalo con la cámara del móvil y pulsa «Empezar a enviar posición». Con el túnel funciona desde cualquier red, también con datos móviles. Por la red local, el navegador avisará de que el certificado no es de confianza: acepta para continuar.</p>
+      </div>
+      <button id="btnQr" class="ghost wide">Mostrar código QR</button>
+      <label class="ctrl-only">Movimiento
+        <select id="demoScale">
+          <optgroup label="Pasos (podómetro y brújula del móvil)">
+            <option value="step:1000" selected>Cada paso = 1 km en Marte</option>
+            <option value="step:500">Cada paso = 500 m</option>
+            <option value="step:200">Cada paso = 200 m</option>
+          </optgroup>
+          <optgroup label="GPS (más retraso)">
+            <option value="gps:100">1 m andando = 100 m</option>
+            <option value="gps:500">1 m andando = 500 m</option>
+          </optgroup>
+        </select>
+      </label>
+      <div class="row demo-actions">
+        <button id="btnDemoReset" title="El astronauta vuelve a A y la posición actual del teléfono pasa a ser el origen">↺ Volver a A</button>
+        <button id="btnDemoRoute" title="Recalcula la ruta a B desde la posición del astronauta">⤳ Ruta desde aquí</button>
+      </div>
+      <button id="btnDemoNew" class="ghost wide ctrl-only">Nuevo código (desconecta el teléfono)</button>
+    </section>
+
+    <section id="hud" class="astro-only">
+      <h2>Navegación</h2>
+      <div id="hudBody"></div>
+    </section>
+
+    <section id="gestureSec">
+      <h2>Guante ESP32 · gestos <span id="mqttDot" class="dot"></span></h2>
+      <p id="mqttStatus" class="demo-status"></p>
+      <dl class="gestures">
+        <dt>DELANTE</dt><dd>mantén la mano extendida 2 s: confirma el checkpoint y da la siguiente instrucción</dd>
+        <dt>GOLPE</dt><dd>clava una bandera en la posición actual</dd>
+      </dl>
+      <p id="mqttLast" class="hint"></p>
+      <label class="check"><input type="checkbox" id="voiceOn" checked> Guía por voz</label>
+      <div class="row gest-test ctrl-only">
+        <button data-gest="DELANTE" title="Publica DELANTE en el topic">DELANTE</button>
+        <button data-gest="GOLPE" title="Publica GOLPE en el topic">GOLPE</button>
+      </div>
+      <details class="ctrl-only">
+        <summary>Conexión MQTT</summary>
+        <label>Broker (WebSocket)
+          <input type="text" id="mqttUrl" spellcheck="false" autocomplete="off">
+        </label>
+        <label>Topic
+          <input type="text" id="mqttTopic" spellcheck="false" autocomplete="off">
+        </label>
+        <button id="btnMqtt" class="wide">Conectar</button>
+        <p class="hint">El guante publica por TCP en <code>mqtt://broker.emqx.io</code> (1883); el navegador no puede
+          abrir sockets TCP, así que usa el mismo broker por WebSocket (8083, o 8084 con TLS).</p>
+      </details>
+    </section>
+
+    <section id="wpSec">
+      <h2>Checkpoints · caja negra</h2>
+      <div id="legBox" class="legbox"></div>
+      <ul id="wpList" class="fblist"></ul>
+      <ul id="logList" class="loglist ctrl-only"></ul>
+      <div class="row ctrl-only">
+        <button id="btnWpClear" class="ghost">Borrar banderas</button>
+        <button id="btnLogClear" class="ghost">Borrar historial</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Travesía</h2>
+      <div class="row" id="simRow">
+        <button id="btnPlay" disabled>▶ Iniciar</button>
+        <select id="speed" title="Velocidad de simulación">
+          <option value="1">×1</option>
+          <option value="4" selected>×4</option>
+          <option value="16">×16</option>
+        </select>
+      </div>
+      <button id="btnPov" class="wide" disabled>👁 Vista POV</button>
+      <div id="telemetry" class="stats ctrl-only"><p class="hint">Sin travesía activa.</p></div>
+    </section>
+
+    <section>
+      <h2>Feedback del astronauta</h2>
+      <p class="hint">Se registra en la posición actual y la ruta se recalcula al instante.</p>
+      <div class="fbgrid">
+        <button class="fb" data-type="block" disabled>⛔ Paso bloqueado</button>
+        <button class="fb" data-type="rocks" disabled>🪨 Rocas</button>
+        <button class="fb" data-type="sand" disabled>〰 Arena suelta</button>
+        <button class="fb" data-type="firm" disabled>✔ Terreno firme</button>
+        <button class="fb" data-type="cold" disabled>❄ Más frío</button>
+        <button class="fb" data-type="warm" disabled>☀ Más cálido</button>
+      </div>
+      <ul id="fbList" class="fblist ctrl-only"></ul>
+      <button id="btnFbClear" class="ghost ctrl-only">Borrar reportes</button>
+    </section>
+  </aside>
+
+  <div id="sos" hidden>
+    <b>🆘 EMERGENCIA</b>
+    <span id="sosText"></span>
+    <button id="sosOk">Marcar como atendida</button>
+  </div>
+
+  <div id="gesture" hidden>
+    <svg viewBox="-50 -50 100 100" aria-hidden="true">
+      <circle r="42" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="7"/>
+      <circle id="gestArc" r="42" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"
+              transform="rotate(-90)" stroke-dasharray="263.9" stroke-dashoffset="263.9"/>
+      <text id="gestIcon" y="7" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">0%</text>
+    </svg>
+    <p id="gestText"></p>
+  </div>
+
+  <div id="hover"></div>
+  <div id="toast"></div>
+
+  <div id="loading">
+    <div>
+      <h1>Cráter Jezero</h1>
+      <p id="loadText">Descargando datos de Mars Trek…</p>
+      <div class="bar"><div id="loadBar"></div></div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
