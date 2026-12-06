@@ -1,165 +1,159 @@
-# 🔴 MarsMaps
+# MarsMaps
 
-**Navegación segura para astronautas a pie en Marte** · NASA Space Apps Challenge 2026
+**Safe navigation for astronauts on foot on Mars** · NASA Space Apps Challenge 2026
 
-![Panel de control de MarsMaps sobre el cráter Jezero](docs/img/panel-control.png)
+![MarsMaps mission control dashboard over Jezero Crater](docs/img/panel-control.png)
 
-> *Imagina que estás en Marte. Sin satélites para que funcione el GPS. Sin campo magnético para usar una brújula. Con una gravedad que cambia cada paso y unos guantes tan rígidos que no puedes pulsar una pantalla. ¿Cómo te orientas ahí fuera?*
+MarsMaps is a navigation system for astronauts walking on the surface of Mars. It combines a 3D mission-control dashboard built from real NASA/USGS data, a phone that tracks the astronaut's steps and heading, and a wrist device that recognizes arm gestures with an on-device machine learning model, so the astronaut never has to touch a screen.
 
----
+## The problem
 
-## 🎯 La meta
+In 1971, the Apollo 14 crew set out on foot for the rim of Cone Crater on the Moon. The rolling terrain hid their target, they were navigating with a paper map, and mission control eventually told them to turn back. Later analysis showed they had been within about 40 m of the rim.
 
-En 1971, los astronautas del **Apolo 14** se perdieron en la Luna buscando el borde del cráter Cone. Iban con un mapa de papel, el relieve les tapaba el objetivo y control de misión les pidió volver. Estaban a unos **40 m** del borde sin saberlo.
+Mars is harder:
 
-En Marte será todavía más difícil:
-
-| Problema en Marte | Qué hace MarsMaps |
+| Constraint on Mars | How MarsMaps addresses it |
 |---|---|
-| 🛰️ **Sin GPS**: los satélites que hay son científicos, no de navegación | El **móvil** (podómetro y brújula) mueve al astronauta en el mapa en tiempo real |
-| 🧭 **Sin brújula**: Marte no tiene campo magnético global | Rumbo calculado con los sensores y ruta guiada **checkpoint a checkpoint** |
-| 🧤 **Guantes rígidos**: imposible usar una pantalla táctil | **Guante ESP32-S3** que reconoce gestos del brazo con **Machine Learning** |
-| ⏱️ **Minutos de retraso** en las comunicaciones con la Tierra | Todo se calcula **en local**; el modelo de IA corre dentro del guante |
-| 📼 Nadie sabe qué pasó si algo sale mal | **Caja negra** que registra cada checkpoint, bandera y emergencia |
+| No GPS: the orbiters around Mars are science and relay spacecraft, not a navigation constellation | The astronaut's position is dead-reckoned from step detection and heading, and shown live on the map |
+| No compass: Mars has no global magnetic field | Heading comes from the device's own sensors; the route is broken into checkpoints with a bearing and distance |
+| Pressurized gloves make touchscreens unusable | A wrist device recognizes large arm gestures with a TinyML model |
+| Minutes of signal delay to Earth | All routing and inference run locally; the gesture model runs on the microcontroller itself |
+| No record of what happened if something goes wrong | A "black box" logs every checkpoint, flag, terrain report and emergency with time and position |
 
-Los rovers ya planifican rutas en Jezero con IA, pero esa inteligencia está pensada para **robots**. MarsMaps lleva la misma idea (mapas orbitales, pendiente y riesgo del terreno) a un **humano que camina con un traje espacial**, con hardware de bajo coste.
+Rovers such as Perseverance already plan their own routes through Jezero using orbital maps and slope data. MarsMaps applies the same idea to a human in a spacesuit, using low-cost hardware.
 
----
-
-## 🧩 Cómo funciona
+## Architecture
 
 ```
- ┌──────────────┐     MQTT (gestos)      ┌──────────────────────────┐
- │ Guante       │ ─────────────────────► │                          │
- │ ESP32-S3 +   │  broker.emqx.io        │   Panel MarsMaps (web)   │
- │ MPU-6050     │                        │   · mapa 3D de Jezero    │
- └──────────────┘                        │   · ruta óptima (A*)     │
-                                         │   · vista del astronauta │
- ┌──────────────┐  HTTPS + SSE (pasos,   │   · caja negra           │
- │ Móvil (QR)   │ ─────────────────────► │                          │
- │ phone.html   │  rumbo, posición)      └──────────────────────────┘
+ ┌──────────────┐     MQTT (gestures)    ┌──────────────────────────┐
+ │ Wrist device │ ─────────────────────► │                          │
+ │ ESP32-S3 +   │  broker.emqx.io        │   MarsMaps web dashboard │
+ │ MPU-6050     │                        │   · 3D Jezero terrain    │
+ └──────────────┘                        │   · A* route planning    │
+                                         │   · astronaut POV        │
+ ┌──────────────┐  HTTPS + SSE (steps,   │   · mission black box    │
+ │ Phone (QR)   │ ─────────────────────► │                          │
+ │ phone.html   │  heading, position)    └──────────────────────────┘
  └──────────────┘        ▲
-                         └── tools/serve.py (servidor local + túnel Cloudflare)
+                         └── tools/serve.py (local server + Cloudflare tunnel)
 ```
 
-### 1. Panel de control: `web/`
+### 1. Mission-control dashboard (`web/`)
 
-Cráter **Jezero en 3D** (100 × 100 km) construido con **datos reales de NASA y USGS**:
+A 100 × 100 km 3D model of Jezero Crater, rendered with three.js and built from real data:
 
-- **Relieve**: DEM global HRSC+MOLA a 200 m y DEM fino CTX a 20 m en la zona de Perseverance.
-- **Imagen base**: mosaicos de **NASA Mars Trek** (CTX y relieve en color).
-- **Temperatura**: modelo térmico de la superficie alimentado con la inercia térmica y el albedo medidos por **MGS TES**. Cambia con la hora solar y la estación.
-- **Ruta óptima**: algoritmo **A\*** sobre una rejilla de 512 × 512 celdas. El coste combina distancia, pendiente, rugosidad, riesgo y frío, según las prioridades que elijas con los deslizadores. Calcula una ruta **recomendada (amarilla)** y una alternativa, y las compara con el camino real que sigue el astronauta.
-- **Capas científicas**: riesgo del terreno, temperatura, pendiente, inercia térmica y cobertura del DEM fino.
-- **Feedback del astronauta**: "paso bloqueado", "rocas", "arena suelta", "más frío"… se registra en su posición y **la ruta se recalcula al instante**.
-- **Vista del astronauta (POV)**, navegación por checkpoints con guía por voz y **botón de emergencia**.
+- **Terrain:** HRSC+MOLA blended DEM at 200 m/px, plus the 20 m/px CTX DEM produced for Mars 2020 landing-site navigation.
+- **Imagery:** NASA Mars Trek tiles (CTX mosaic and HRSC+MOLA color relief).
+- **Surface temperature:** a 1-D heat-conduction model with a surface energy balance (KRC-style), driven by MGS TES thermal inertia and albedo for each cell. It varies with local solar time and season.
+- **Route planning:** A* over a 512 × 512 grid with 8-connected neighbors. Step cost combines distance, slope, roughness, hazard and cold exposure, weighted by user-set safety and temperature priorities. The dashboard shows a recommended route and an alternative, and compares both with the path the astronaut actually walks.
+- **Analysis layers:** terrain hazard, temperature, slope, thermal inertia, and fine-DEM coverage.
+- **Astronaut feedback:** reports such as "blocked path", "rocks", "loose sand" or "colder" are pinned to the current position, and the route is recomputed immediately.
+- **Astronaut view:** first-person view, checkpoint-by-checkpoint guidance with voice prompts, and an emergency button.
 
-![Vista en primera persona con una bandera clavada](docs/img/bandera-pov.png)
+![First-person view with a flag planted by a gesture](docs/img/bandera-pov.png)
 
-### 2. Sincronización con el móvil: `web/phone.html` + `web/js/steps.js`
+### 2. Phone tracking (`web/phone.html`, `web/js/steps.js`)
 
-Al pulsar **📱 Demo** aparece un **código QR**. El móvil lo escanea y empieza a enviar sus datos:
+The dashboard shows a QR code. Scanning it opens a page on the phone that streams data back to the dashboard:
 
-- **Podómetro propio** (`steps.js`): detecta cada paso con el acelerómetro y estima si vas hacia delante, atrás o a un lado.
-- **Brújula del teléfono**: da el rumbo, que en Marte se obtendría de los sensores inerciales del traje.
-- Cada paso real equivale a una distancia configurable en Marte (por ejemplo, 1 paso = 1 km) para poder cruzar el cráter en una demo.
+- **Pedometer (`steps.js`):** detects steps from vertical acceleration peaks, and estimates whether each step goes forward, backward or sideways by integrating horizontal acceleration around the step and resetting drift whenever the phone is still.
+- **Heading:** read from the phone's orientation sensors.
+- **Scaling:** each real step maps to a configurable distance on Mars (for example 1 step = 1 km), so a full traverse can be demonstrated in a room.
 
-El avatar se mueve **en tiempo real** en el panel, y el móvil muestra su propio mapa con la distancia hasta B y la siguiente instrucción.
+The avatar moves on the dashboard in real time, and the phone shows its own map with the distance to the target and the next instruction.
 
-![Demo con el móvil: el teléfono mueve al astronauta en el panel](docs/img/demo-movil.png)
+![Phone demo: the phone drives the astronaut on the dashboard](docs/img/demo-movil.png)
 
-### 3. Guante con Machine Learning: `guante-esp32/`
+### 3. Gesture-controlled wrist device (`guante-esp32/`)
 
-Prototipo de muñeca con **ESP32-S3** y acelerómetro **MPU-6050**, programado con **ESP-IDF**, y un botón físico de **emergencia** (GPIO 4).
+An ESP32-S3 with an MPU-6050 accelerometer, written in C++ with ESP-IDF, plus a physical emergency button.
 
-![Prototipo del guante con el ESP32-S3 y el MPU-6050](docs/img/guante-prototipo.png)
+![Wrist device prototype: ESP32-S3 and MPU-6050](docs/img/guante-prototipo.png)
 
-| Gesto | Qué hace en MarsMaps |
+| Gesture | Action in MarsMaps |
 |---|---|
-| ✋ **DELANTE** (brazo extendido 2 s) | Llena un círculo de carga y **confirma el checkpoint** |
-| 👊 **GOLPE** (impacto seco) | **Clava una bandera** de interés en la posición actual |
-| 💤 **REPOSO** | No hace nada |
-| 🆘 **Botón físico** | Lanza una **emergencia** en control de misión y en el móvil |
+| `DELANTE` (arm extended forward, held 2 s) | Fills a progress ring and confirms the current checkpoint |
+| `GOLPE` (sharp tap) | Plants a flag at the current position |
+| `REPOSO` (rest) | No action |
+| Emergency button (GPIO 4) | Raises an alert on the dashboard and the phone |
 
-**Proceso de Machine Learning** (`guante-esp32/main/main.cpp`):
+**Machine learning pipeline** (`guante-esp32/main/main.cpp`):
 
-![Proceso de Machine Learning del guante](docs/img/proceso-ml.png)
+![Machine learning pipeline on the wrist device](docs/img/proceso-ml.png)
 
-1. **Sensor**: el MPU-6050 lee la aceleración X·Y·Z **50 veces por segundo** (I²C, ±2 g).
-2. **Ventana**: 1 s = 50 muestras × 3 ejes = **150 valores**, en una ventana que se desliza con cada lectura.
-3. **Análisis espectral**: bloque DSP de **Edge Impulse**.
-4. **Red neuronal**: TensorFlow Lite cuantizada a int8 que corre **dentro del ESP32-S3**: **1 ms** de inferencia, **1,4 KB** de RAM y **15,1 KB** de flash.
-5. **Filtro de estabilidad**: solo acepta un gesto con **≥ 96 % de confianza** y **6 predicciones iguales seguidas**, y después espera **1,2 s** para no repetirlo.
-6. **MQTT**: publica `DELANTE`, `GOLPE`, `REPOSO` o `EMERGENCIA` en `broker.emqx.io`. El panel lo recibe por WebSocket (`web/js/mqtt.js`).
+1. **Sampling:** X/Y/Z acceleration at 50 Hz over I²C (±2 g).
+2. **Windowing:** 1 s windows of 50 samples × 3 axes = 150 values, sliding by one sample.
+3. **Feature extraction:** Edge Impulse spectral-analysis DSP block.
+4. **Inference:** int8-quantized TensorFlow Lite model running on the ESP32-S3. About 1 ms per inference, 1.4 KB peak RAM, 15.1 KB flash.
+5. **Debouncing:** a gesture is accepted only after 6 consecutive predictions of the same class at 96% confidence or higher, followed by a 1.2 s lockout.
+6. **Transport:** the label is published over MQTT and received by the dashboard over WebSocket (`web/js/mqtt.js`).
 
-![Datos clasificados del modelo en Edge Impulse](docs/img/modelo-ml.png)
+![Classified samples in Edge Impulse](docs/img/modelo-ml.png)
 
-*Recreación del Data explorer de Edge Impulse con el estilo del proyecto.*
+*Restyled recreation of the Edge Impulse data explorer.*
 
-### 4. Caja negra
+### 4. Mission black box
 
-Cada evento de la misión (checkpoints, banderas, feedback, emergencias) queda guardado con su hora y posición, para poder **reconstruir la salida de principio a fin**.
+Every event (checkpoints, flags, terrain reports, emergencies) is stored with mission time and coordinates, so a traverse can be reconstructed afterwards.
 
----
+## Getting started
 
-## 🚀 Cómo arrancarlo
+### Dashboard (Windows)
 
-### Panel web (Windows)
+1. Install Python 3 and add it to PATH.
+2. Double-click `web/start.bat`. The dashboard opens at `http://localhost:8775`.
+3. Optional, for the phone demo from any network: download `cloudflared.exe` and place it in `web/tools/bin/`. Without it, the phone can connect over the local network, with the phone and laptop on the same Wi-Fi.
 
-1. Instala **Python 3** (marca *Add python.exe to PATH*).
-2. Doble clic en **`web/start.bat`**. Se abre `http://localhost:8775`.
-3. *(Opcional, para la demo con el móvil desde cualquier red)* Descarga **`cloudflared.exe`** de Cloudflare y colócalo en `web/tools/bin/`. Sin él, el móvil puede conectarse por la **red local**, con el móvil y el portátil en la misma wifi.
+`*.trycloudflare.com` links are temporary and change every time the server starts, so always scan the QR code shown at that moment.
 
-> Los enlaces `*.trycloudflare.com` son **temporales**: cambian cada vez que arrancas `start.bat`. Escanea siempre el QR que aparece en ese momento.
+On other systems: `python web/tools/serve.py 8775`.
 
-En otros sistemas: `python web/tools/serve.py 8775`.
+### Wrist device (ESP-IDF)
 
-### Guante (ESP-IDF)
+1. Open `guante-esp32/` in VS Code with the ESP-IDF extension.
+2. Set `WIFI_SSID` and `WIFI_PASS` in `guante-esp32/main/mqtt.cpp`.
+3. Build, flash and monitor.
 
-1. Abre `guante-esp32/` en VS Code con la extensión **ESP-IDF**.
-2. En `guante-esp32/main/mqtt.cpp`, cambia `WIFI_SSID` y `WIFI_PASS` por tu red.
-3. Pulsa **Build, Flash and Monitor**.
+Wiring: MPU-6050 SDA to GPIO 8, SCL to GPIO 9; emergency button between GPIO 4 and GND.
 
-Conexiones: MPU-6050 → SDA **GPIO 8**, SCL **GPIO 9**. Botón de emergencia entre **GPIO 4** y GND.
-
----
-
-## 📁 Estructura del código
+## Repository structure
 
 ```
 marsmaps/
-├── web/                         Panel de control y demo con el móvil
-│   ├── index.html               Interfaz principal (control de misión / astronauta)
-│   ├── phone.html               Página que abre el móvil al escanear el QR
-│   ├── start.bat                Arranque en Windows
+├── web/                         Dashboard and phone demo
+│   ├── index.html               Main UI (mission control / astronaut views)
+│   ├── phone.html               Page opened on the phone via QR
+│   ├── start.bat                Windows launcher
 │   ├── css/style.css
 │   ├── js/
-│   │   ├── main.js              Escena 3D (three.js), interfaz, navegación, caja negra
-│   │   ├── trek.js              Región de Jezero y mosaicos de NASA Mars Trek
-│   │   ├── analysis.js          Rejilla 512×512: elevación, pendiente, rugosidad, riesgo
-│   │   ├── thermal.js           Modelo térmico de la superficie (inercia térmica + albedo TES)
-│   │   ├── router.js            Ruta óptima con A* (8 vecinos)
-│   │   ├── demo.js              Sesión del móvil, código QR y posiciones en vivo (SSE)
-│   │   ├── steps.js             Podómetro: detección de pasos y su dirección
-│   │   └── mqtt.js              Gestos del guante por MQTT/WebSocket
-│   ├── data/                    Datos ya procesados de Jezero (DEM, CTX, térmico)
+│   │   ├── main.js              3D scene (three.js), UI, navigation, black box
+│   │   ├── trek.js              Jezero region and NASA Mars Trek tiles
+│   │   ├── analysis.js          512×512 grid: elevation, slope, roughness, hazard
+│   │   ├── thermal.js           Surface thermal model (TES thermal inertia + albedo)
+│   │   ├── router.js            A* route planning (8 neighbors)
+│   │   ├── demo.js              Phone session, QR code, live positions (SSE)
+│   │   ├── steps.js             Pedometer: step detection and step direction
+│   │   └── mqtt.js              Wrist gestures over MQTT/WebSocket
+│   ├── data/                    Preprocessed Jezero data (DEM, CTX, thermal)
 │   ├── tools/
-│   │   ├── serve.py             Servidor local, HTTPS, túnel y API del móvil
-│   │   ├── region.py            Definición de la región (debe coincidir con trek.js)
-│   │   └── fetch_*.py           Descarga y procesado de los datos de USGS / NASA PDS
+│   │   ├── serve.py             Local server, HTTPS, tunnel and phone API
+│   │   ├── region.py            Region definition (must match trek.js)
+│   │   └── fetch_*.py           Download and preprocessing of USGS / NASA PDS data
 │   └── firmware/boton_emergencia.c
-├── guante-esp32/                Firmware del guante (ESP-IDF)
-│   ├── main/main.cpp            Sensor, inferencia, filtro de estabilidad, botón
-│   ├── main/mqtt.cpp            Wi-Fi y publicación MQTT
-│   └── components/edge-impulse/ Modelo entrenado + SDK de Edge Impulse
-└── docs/img/                    Imágenes de este README
+├── guante-esp32/                Wrist device firmware (ESP-IDF)
+│   ├── main/main.cpp            Sensor sampling, inference, debouncing, button
+│   ├── main/mqtt.cpp            Wi-Fi and MQTT publishing
+│   └── components/edge-impulse/ Trained model + Edge Impulse SDK
+└── docs/img/                    Images used in this README
 ```
 
----
+## Tech stack
 
-## 🛰️ Fuentes de datos
+JavaScript (ES modules, three.js) · Python · C/C++ (ESP-IDF, FreeRTOS) · Edge Impulse / TensorFlow Lite Micro · MQTT · Server-Sent Events · Cloudflare Tunnel
 
-- **USGS Astrogeology**: Mars MGS MOLA – MEX HRSC Blended DEM Global 200 m v2; DTM CTX de 20 m de Jezero (navegación de Mars 2020).
-- **NASA PDS Geosciences Node**: inercia térmica nocturna (Putzig y Mellon, 2007) y albedo bolométrico (Christensen et al., 2001) de MGS TES.
-- **NASA Mars Trek**: mosaicos CTX y relieve en color HRSC+MOLA.
-- **Edge Impulse**: entrenamiento y despliegue del modelo de gestos.
+## Data sources
+
+- **USGS Astrogeology:** Mars MGS MOLA – MEX HRSC Blended DEM Global 200 m v2; Jezero CTX DTM at 20 m (Mars 2020 terrain-relative navigation).
+- **NASA PDS Geosciences Node:** MGS TES nighttime thermal inertia (Putzig and Mellon, 2007) and bolometric albedo (Christensen et al., 2001).
+- **NASA Mars Trek:** CTX mosaic and HRSC+MOLA color relief tiles.
+- **Edge Impulse:** training and deployment of the gesture model.
